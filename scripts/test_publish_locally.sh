@@ -36,7 +36,8 @@ test -f assets/manifest.json || { echo "manifest.json missing from release asset
 echo
 echo "== Step 2: Read manifest fields =="
 PROJECT_ID=$(jq -r '.curseforge.project_id' assets/manifest.json)
-SLUG=$(jq -r '.modrinth.project_slug' assets/manifest.json)
+MODRINTH_PROJECT_ID=$(jq -r '.modrinth.project_id' assets/manifest.json)
+TARGETS=$(jq -r '.publish_targets // ["curseforge", "modrinth"] | join(" ")' assets/manifest.json)
 MOD_VERSION=$(jq -r '.mod_version' assets/manifest.json)
 VERSION_NAME=$(jq -r '.version_name' assets/manifest.json)
 RELEASE_NOTES=$(jq -r '.release_notes' assets/manifest.json)
@@ -44,7 +45,8 @@ CHANGELOG_TYPE=$(jq -r '.curseforge.changelog_type' assets/manifest.json)
 RELEASE_TYPE=$(jq -r '.curseforge.release_type' assets/manifest.json)
 GAME_VERSIONS=$(jq -c '.resolved_game_versions' assets/manifest.json)
 echo "curseforge_project_id = $PROJECT_ID"
-echo "modrinth_project_slug = $SLUG"
+echo "modrinth_project_id   = $MODRINTH_PROJECT_ID"
+echo "publish_targets       = $TARGETS"
 echo "mod_version           = $MOD_VERSION"
 echo "version_name          = $VERSION_NAME"
 echo "resolved_game_versions = $GAME_VERSIONS"
@@ -63,6 +65,7 @@ fi
 
 echo
 echo "== Step 3: Build + (optionally) send each CurseForge upload =="
+if [[ " $TARGETS " == *" curseforge "* ]]; then
 jq -c '.files[]' assets/manifest.json | while read -r file_entry; do
     loader=$(echo "$file_entry" | jq -r '.loader')
     filename=$(echo "$file_entry" | jq -r '.filename')
@@ -100,7 +103,7 @@ jq -c '.files[]' assets/manifest.json | while read -r file_entry; do
     if [ "$LIVE" = true ]; then
         echo "Sending..."
         curl -sS --fail-with-body -H "X-Api-Token: $CURSEFORGE_TOKEN" \
-            -F "metadata=$metadata" \
+            --form-string "metadata=$metadata" \
             -F "file=@assets/$filename" \
             "https://minecraft.curseforge.com/api/projects/$PROJECT_ID/upload-file"
         echo
@@ -109,33 +112,35 @@ jq -c '.files[]' assets/manifest.json | while read -r file_entry; do
     fi
     echo
 done
+fi
 
 echo
 echo "== Step 4: Build + (optionally) send each Modrinth upload =="
+if [[ " $TARGETS " == *" modrinth "* ]]; then
 jq -c '.files[]' assets/manifest.json | while read -r file_entry; do
     loader=$(echo "$file_entry" | jq -r '.loader')
     filename=$(echo "$file_entry" | jq -r '.filename')
-    deps=$(jq -c --arg loader "$loader" '.loaders[$loader].dependencies // [] | map({project_id: .modrinth_slug, dependency_type: .type})' assets/manifest.json)
+    deps=$(jq -c --arg loader "$loader" '.loaders[$loader].dependencies // [] | map({project_id: .modrinth_project_id, dependency_type: .type})' assets/manifest.json)
 
     data=$(jq -n \
         --arg name "$VERSION_NAME ($loader)" \
         --arg version_number "$MOD_VERSION" \
         --arg changelog "$RELEASE_NOTES" \
-        --arg project_id "$SLUG" \
+        --arg project_id "$MODRINTH_PROJECT_ID" \
         --arg filename "$filename" \
         --argjson game_versions "$GAME_VERSIONS" \
         --argjson loaders "[\"$loader\"]" \
         --argjson dependencies "$deps" \
         '{name: $name, version_number: $version_number, changelog: $changelog, dependencies: $dependencies, game_versions: $game_versions, version_type: "release", loaders: $loaders, featured: true, status: "listed", requested_status: "listed", project_id: $project_id, file_parts: [$filename], primary_file: $filename}')
 
-    echo "--- $filename ($loader) -> Modrinth project $SLUG ---"
+    echo "--- $filename ($loader) -> Modrinth project $MODRINTH_PROJECT_ID ---"
     echo "$data" | jq .
 
     if [ "$LIVE" = true ]; then
         echo "Sending..."
         curl -sS --fail-with-body -X POST "https://api.modrinth.com/v2/version" \
             -H "Authorization: $MODRINTH_TOKEN" \
-            -F "data=$data" \
+            --form-string "data=$data" \
             -F "$filename=@assets/$filename"
         echo
     else
@@ -143,3 +148,4 @@ jq -c '.files[]' assets/manifest.json | while read -r file_entry; do
     fi
     echo
 done
+fi
