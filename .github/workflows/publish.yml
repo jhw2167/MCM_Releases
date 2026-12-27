@@ -20,7 +20,8 @@ jobs:
         id: manifest
         run: |
           echo "curseforge_project_id=$(jq -r '.curseforge.project_id' assets/manifest.json)" >> "$GITHUB_OUTPUT"
-          echo "modrinth_project_slug=$(jq -r '.modrinth.project_slug' assets/manifest.json)" >> "$GITHUB_OUTPUT"
+          echo "modrinth_project_id=$(jq -r '.modrinth.project_id' assets/manifest.json)" >> "$GITHUB_OUTPUT"
+          echo "targets=$(jq -c '.publish_targets // ["curseforge", "modrinth"]' assets/manifest.json)" >> "$GITHUB_OUTPUT"
           echo "mod_version=$(jq -r '.mod_version' assets/manifest.json)" >> "$GITHUB_OUTPUT"
           echo "version_name=$(jq -r '.version_name' assets/manifest.json)" >> "$GITHUB_OUTPUT"
 
@@ -28,6 +29,7 @@ jobs:
       # version-name strings in "gameVersionNames" - no numeric ID lookup needed. Relation types
       # are also CurseForge-specific strings, different from Modrinth's, so map them here.
       - name: Upload each loader jar to CurseForge
+        if: contains(fromJSON(steps.manifest.outputs.targets), 'curseforge')
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
         run: |
@@ -69,16 +71,17 @@ jobs:
             echo "Uploading $filename ($loader) to CurseForge project $PROJECT_ID"
             echo "$metadata" | jq .
             curl -sS --fail-with-body -H "X-Api-Token: $CURSEFORGE_TOKEN" \
-              -F "metadata=$metadata" \
+              --form-string "metadata=$metadata" \
               -F "file=@assets/$filename" \
               "https://minecraft.curseforge.com/api/projects/$PROJECT_ID/upload-file"
           done
 
       - name: Upload each loader jar to Modrinth
+        if: contains(fromJSON(steps.manifest.outputs.targets), 'modrinth')
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
         run: |
-          SLUG="${{ steps.manifest.outputs.modrinth_project_slug }}"
+          PROJECT_ID="${{ steps.manifest.outputs.modrinth_project_id }}"
           VERSION_NAME="${{ steps.manifest.outputs.version_name }}"
           MOD_VERSION="${{ steps.manifest.outputs.mod_version }}"
           release_notes=$(jq -r '.release_notes' assets/manifest.json)
@@ -87,23 +90,23 @@ jobs:
           jq -c '.files[]' assets/manifest.json | while read -r file_entry; do
             loader=$(echo "$file_entry" | jq -r '.loader')
             filename=$(echo "$file_entry" | jq -r '.filename')
-            deps=$(jq -c --arg loader "$loader" '.loaders[$loader].dependencies // [] | map({project_id: .modrinth_slug, dependency_type: .type})' assets/manifest.json)
+            deps=$(jq -c --arg loader "$loader" '.loaders[$loader].dependencies // [] | map({project_id: .modrinth_project_id, dependency_type: .type})' assets/manifest.json)
 
             data=$(jq -n \
               --arg name "$VERSION_NAME ($loader)" \
               --arg version_number "$MOD_VERSION" \
               --arg changelog "$release_notes" \
-              --arg project_id "$SLUG" \
+              --arg project_id "$PROJECT_ID" \
               --arg filename "$filename" \
               --argjson game_versions "$game_versions" \
               --argjson loaders "[\"$loader\"]" \
               --argjson dependencies "$deps" \
               '{name: $name, version_number: $version_number, changelog: $changelog, dependencies: $dependencies, game_versions: $game_versions, version_type: "release", loaders: $loaders, featured: true, status: "listed", requested_status: "listed", project_id: $project_id, file_parts: [$filename], primary_file: $filename}')
 
-            echo "Uploading $filename ($loader) to Modrinth project $SLUG"
+            echo "Uploading $filename ($loader) to Modrinth project $PROJECT_ID"
             echo "$data" | jq .
             curl -sS --fail-with-body -X POST "https://api.modrinth.com/v2/version" \
               -H "Authorization: $MODRINTH_TOKEN" \
-              -F "data=$data" \
+              --form-string "data=$data" \
               -F "$filename=@assets/$filename"
           done
